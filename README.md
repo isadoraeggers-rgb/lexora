@@ -24,13 +24,15 @@ Linear, Notion, Raycast and Stripe Dashboard.
 src/
   app/
     (auth)/            login, signup, forgot-password — split-screen branded layout
+    onboarding/         mandatory first-time setup wizard (blocks the app until done)
     (app)/              the authenticated product, one folder per module:
-      dashboard/  clients/  processes/  deadlines/  hearings/  tasks/
-      documents/  templates/  second-brain/  ai/  control-center/
-      calendar/  reports/  notifications/  settings/
+      dashboard/  clients/  processes/  deadlines/ (+ monitoring)  hearings/
+      tasks/  documents/  templates/  second-brain/  ai/  control-center/
+      calendar/  reports/  notifications/  settings/ (+ oab, integrations, team)
     api/
       ai/               chat streaming + 5 agent endpoints
       notion/           push/pull sync endpoints
+      monitoring/        publication → deadline AI-extraction ingestion endpoint
       documents/         signed URL redirect for preview/download
       search/, tasks/, second-brain/   supporting endpoints
     auth/callback/       Supabase Auth OAuth/email confirmation callback
@@ -86,6 +88,46 @@ Second Brain and pulls relevant templates, so answers are grounded in the
 firm's own material rather than generic knowledge — this is also how "AI
 reads the Notion knowledge base before answering" is implemented, since
 Notion wiki pages are pulled into Second Brain (see below).
+
+### Mandatory onboarding + OAB deadline monitoring
+
+First login always lands on `/onboarding` — a blocking 3-step wizard
+(`(app)/layout.tsx` redirects there until `organizations.onboarding_completed_at`
+is set, and `/onboarding` itself redirects to `/dashboard` once it is):
+
+1. **Office** — name, contact e-mail, phone, logo (uploaded to the
+   `brand-assets` Storage bucket).
+2. **Lawyer** — full name, phone, and the lawyer's own OAB (state + number),
+   validated against the `OAB/UF NNNNN` format (`lib/validation/oab.ts`).
+3. **Monitoring** — choose which OAB registration(s) to monitor, with the
+   option to add more before finishing.
+
+OAB registrations are their own table (`oab_registrations`, one office → many
+lawyers → many OAB registrations each, since a lawyer can hold OABs in
+multiple states), managed long-term in **Settings → Registros de OAB**
+(add/edit/deactivate/toggle-monitored per lawyer, practice areas included).
+
+**Deadline Monitoring** (`/deadlines/monitoring`) stays disabled — showing
+"Configure at least one active OAB registration to enable automatic deadline
+monitoring." — until at least one OAB is both active and monitored
+(`deadline_monitoring_status` view). Once enabled:
+
+- Paste a Diário da Justiça / intimação text into "Colar publicação" and
+  `POST /api/monitoring/ingest` runs it through a dedicated Claude extraction
+  prompt (`lib/ai/publication-extraction.ts`) that identifies the process
+  number, court, publication date and computes the deadline, then
+  auto-creates a `deadlines` row (`origin = 'auto_monitoring'`, flagged
+  "Detectado por IA" on the Kanban board) and notifies the responsible
+  lawyer.
+- `monitored_publications` logs every processed publication and links back
+  to the deadline it created — this is also the integration point for a real
+  Diário da Justiça scraper or third-party webhook later: point it at the
+  same endpoint with `{ oabRegistrationId, rawText }` and the pipeline is
+  identical. There is no live scraping integration wired up yet (no such data
+  source was available to build against), so today it's driven by manual
+  paste; the "daily/weekly reports" requirement is covered by the existing
+  Reports module and the Office Manager agent rather than a separate report
+  generator.
 
 ### Notion sync (MVP scope)
 
@@ -184,3 +226,8 @@ account); invite teammates from **Settings → Equipe**.
   in-app and the email toggle are live end-to-end.
 - Notion sync covers processes + clients end-to-end; hearings/deadlines/tasks
   need the same `upsertPage` call wired in (see above).
+- Deadline monitoring has no live Diário da Justiça / court-publication feed
+  wired up (no such data source was available to integrate against) — the
+  AI-extraction pipeline is real and complete, but is triggered by pasting
+  publication text in rather than an automatic scrape. `/api/monitoring/ingest`
+  is designed to be the same target a real scraper/webhook would call.
